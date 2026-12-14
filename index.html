@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>句法樹剖析器 Syntax Tree Parser</title>
+<style>
+:root{--bg:#10131d;--card:#1a1f2e;--card2:#232a3f;--ink:#eef1f8;--mut:#a3aec4;--acc:#ffd166;--acc2:#6ee7c8;--bad:#ff8585;--line:#333d57}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:linear-gradient(160deg,#10131d,#182038 60%,#1e2a4a);color:var(--ink);line-height:1.55}
+header{padding:28px 18px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(1.5rem,4.5vw,2.4rem)}h1 .en{color:var(--acc);font-size:.6em;display:block;letter-spacing:.04em}
+.sub{color:var(--mut);max-width:780px}main{max-width:1080px;margin:auto;padding:14px 18px 30px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+h2{margin:0 0 10px;font-size:1.15rem}h2 .tag{font-size:.72rem;color:#161006;background:var(--acc);border-radius:99px;padding:2px 9px;vertical-align:middle;margin-left:6px}
+.grid{display:grid;gap:16px}@media(min-width:860px){.grid2{grid-template-columns:1fr 1fr}}
+label{display:block;font-size:.86rem;color:var(--mut);margin:10px 0 3px}
+textarea,input,select,button{font:inherit}textarea,input[type=text],select{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:#12172a;color:var(--ink)}
+textarea{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92rem;min-height:190px}
+button{background:var(--acc);color:#1a1206;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;margin:10px 6px 0 0}
+button.ghost{background:var(--card2);color:var(--ink);border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--card2);border-radius:12px;padding:10px}.stat b{display:block;font-size:1.3rem;color:var(--acc2)}.stat span{font-size:.78rem;color:var(--mut)}
+pre{background:#0d1120;border:1px solid var(--line);border-radius:12px;padding:12px;overflow:auto;font-size:.9rem;line-height:1.45}
+.tree{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:14px 0}.tree .bracket{color:var(--acc2);word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{padding:6px;border:1px solid var(--line);text-align:center;vertical-align:top}
+.note{color:var(--mut);font-size:.88rem}.err{color:var(--bad)}code{background:#0d1120;padding:1px 6px;border-radius:6px}
+footer{max-width:1080px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:.85rem}
+.scroll{overflow:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>句法樹剖析器<span class="en">SYNTAX TREE PARSER · EARLEY + CYK + PARSE FOREST</span></h1>
+<p class="sub">以 <b>Earley 演算法</b>剖析任意上下文無關文法（支援左遞迴），把所有歧義句法樹壓縮成共享的<b>剖析森林（parse forest）</b>再列舉；同時把文法轉成 Chomsky 常規式（CNF）用 <b>CYK</b> 交叉驗證。</p>
+</header>
+<main>
+<section class="card">
+<h2>文法與句子 <span class="tag">CFG</span></h2>
+<div class="grid grid2">
+<div>
+<label>範例文法
+<select id="preset">
+<option value="pp">介詞片語附著歧義（PP-attachment）</option>
+<option value="arith">算術表達式歧義（Catalan 數）</option>
+<option value="zh">中文句子</option>
+<option value="list">左遞迴列表</option>
+</select></label>
+<label>文法（一行一條，<code>A -&gt; B C | d</code>；出現在左側者為非終端符號，其餘為終端符號）
+<textarea id="grammar" spellcheck="false"></textarea></label>
+</div>
+<div>
+<label>句子（詞彙以空白分隔）<input type="text" id="sentence"></label>
+<button id="parseBtn">剖析 Parse</button>
+<button class="ghost" id="ambBtn">換一句更歧義的</button>
+<div class="stats" id="stats"></div>
+<p class="note" id="verdict"></p>
+<p class="note">不支援 ε（空）產生式——教學模型簡化；句子長度建議 ≤ 14 詞，列舉上限 12 棵樹（計數仍以 DP 精確計算，單位循環文法可能有無限多棵，會標示 ∞）。</p>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>句法樹列舉 <span class="tag">歧義</span></h2>
+<div id="trees"></div>
+</section>
+
+<div class="grid grid2">
+<section class="card">
+<h2>剖析森林（緊湊表示）</h2>
+<p class="note">每個節點 =（非終端符號, 起點, 終點），相同子樹只存一份；「選項」欄是該節點的不同展開方式。森林節點數遠小於所有樹的節點總和，就是共享壓縮的效果。</p>
+<div class="scroll"><table><thead><tr><th>節點</th><th>跨距</th><th>展開選項</th><th>子樹數</th></tr></thead><tbody id="forestBody"></tbody></table></div>
+</section>
+<section class="card">
+<h2>Earley 圖表</h2>
+<p class="note">每個位置一個 chart set（項目 = 產生式 + 圓點位置 + 起源）。Predict / Scan / Complete 三種操作，左遞迴不會無限迴圈，因為相同項目只加入一次。</p>
+<div class="scroll"><table><thead><tr><th>位置</th><th>項目數</th><th>已完成成分（起點→此處）</th></tr></thead><tbody id="chartBody"></tbody></table></div>
+</section>
+</div>
+
+<section class="card">
+<h2>CNF 轉換 + CYK 驗證 <span class="tag">交叉檢查</span></h2>
+<div class="grid grid2">
+<div><h3 style="margin:4px 0">Chomsky 常規式</h3><pre id="cnfOut"></pre>
+<p class="note">轉換步驟：新起始符號 → 終端符號分離 → 二元化長產生式 → 消除單位產生式（單位閉包）。</p></div>
+<div><h3 style="margin:4px 0">CYK 表（跨距 × 起點）</h3><div class="scroll" id="cykOut"></div>
+<p class="note" id="cykNote"></p></div>
+</div>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途之教學模型／示意工具，文法範例為簡化示範，不代表任何自然語言的完整句法分析結果。</p>
+</footer>
+<script>
+'use strict';
+/* ---------- grammar parsing ---------- */
+function parseGrammar(text){
+  const productions=[], lhsOrder=[], errors=[];
+  String(text).split(/\n/).forEach(function(raw,ln){
+    const line=raw.replace(/#.*$/,'').trim(); if(!line)return;
+    const m=line.split(/->|→/);
+    if(m.length!==2){ errors.push('第 '+(ln+1)+' 行缺少 ->'); return; }
+    const lhs=m[0].trim();
+    if(!lhs||/\s/.test(lhs)){ errors.push('第 '+(ln+1)+' 行左側應為單一符號'); return; }
+    if(lhsOrder.indexOf(lhs)<0)lhsOrder.push(lhs);
+    m[1].split('|').forEach(function(alt){
+      const rhs=alt.trim().split(/\s+/).filter(Boolean).map(function(s){
+        return (s.length>1&&((s[0]==='"'&&s[s.length-1]==='"')||(s[0]==="'"&&s[s.length-1]==="'")))?s.slice(1,-1):s;
+      });
+      if(!rhs.length){ errors.push('第 '+(ln+1)+' 行有空的選項'); return; }
+      if(rhs.indexOf('ε')>=0||rhs.indexOf('eps')>=0){ errors.push('不支援 ε 產生式（教學簡化）'); return; }
+      if(!productions.some(p=>p.lhs===lhs&&p.rhs.join(' ')===rhs.join(' ')))
+        productions.push({lhs:lhs,rhs:rhs});
+    });
+  });
+  const nonterminals=new Set(lhsOrder);
+  const terminals=new Set();
+  productions.forEach(p=>p.rhs.forEach(s=>{ if(!nonterminals.has(s))terminals.add(s); }));
+  return {productions:productions, start:lhsOrder[0]||null,
+    nonterminals:nonterminals, terminals:terminals, errors:errors};
+}
+function isNT(g,s){ return g.nonterminals.has(s); }
+
+/* ---------- Earley recognizer ---------- */
+function earley(g,tokens){
+  const n=tokens.length;
+  const aug={lhs:"S'",rhs:[g.start]};
+  const rules=[aug].concat(g.productions);
+  const byLhs={}; rules.forEach(function(r,i){ (byLhs[r.lhs]=byLhs[r.lhs]||[]).push(i); });
+  const charts=[], seen=[];
+  for(let i=0;i<=n;i++){ charts.push([]); seen.push(new Set()); }
+  function add(j,item){
+    const key=item.rule+'|'+item.dot+'|'+item.origin;
+    if(seen[j].has(key))return false;
+    seen[j].add(key); charts[j].push(item); return true;
+  }
+  add(0,{rule:0,dot:0,origin:0});
+  for(let j=0;j<=n;j++){
+    for(let idx=0;idx<charts[j].length;idx++){
+      const item=charts[j][idx], rule=rules[item.rule];
+      if(item.dot<rule.rhs.length){
+        const next=rule.rhs[item.dot];
+        if(isNT(g,next)){
+          // predict
+          (byLhs[next]||[]).forEach(function(ri){ add(j,{rule:ri,dot:0,origin:j}); });
+          // if `next` already completed over empty-ish span ending here (unit cycles), advance now
+          charts[j].slice().forEach(function(other){
+            const orule=rules[other.rule];
+            if(other.dot===orule.rhs.length&&orule.lhs===next&&other.origin===j)
+              add(j,{rule:item.rule,dot:item.dot+1,origin:item.origin});
+          });
+        } else {
+          // scan
+          if(j<n&&tokens[j]===next) add(j+1,{rule:item.rule,dot:item.dot+1,origin:item.origin});
+        }
+      } else {
+        // complete
+        if(rule.lhs!=="S'"){
+          charts[item.origin].slice().forEach(function(prev){
+            const prule=rules[prev.rule];
+            if(prev.dot<prule.rhs.length&&prule.rhs[prev.dot]===rule.lhs)
+              add(j,{rule:prev.rule,dot:prev.dot+1,origin:prev.origin});
+          });
+        }
+      }
+    }
+  }
+  const recognized=charts[n].some(function(it){ return it.rule===0&&it.dot===1&&it.origin===0; });
+  function canDerive(sym,i,j){
+    return charts[j].some(function(it){
+      const r=rules[it.rule];
+      return r.lhs===sym&&it.dot===r.rhs.length&&it.origin===i;
+    });
+  }
+  function completedAt(j){
+    const out=[];
+    charts[j].forEach(function(it){ const r=rules[it.rule];
+      if(it.dot===r.rhs.length&&r.lhs!=="S'") out.push({label:r.lhs,origin:it.origin}); });
+    return out;
+  }
+  return {recognized:recognized, charts:charts, rules:rules, canDerive:canDerive, completedAt:completedAt};
+}
+
+/* ---------- compact parse forest (shared symbol nodes) ---------- */
+function buildForest(g,tokens,ear){
+  const n=tokens.length, memo=new Map();
+  function build(label,i,j){
+    const key=label+'|'+i+'|'+j;
+    if(memo.has(key))return memo.get(key);
+    const node={label:label,i:i,j:j,alternatives:[]};
+    memo.set(key,node); // placeholder first: unit cycles share the node
+    g.productions.filter(p=>p.lhs===label).forEach(function(p){
+      const rhs=p.rhs;
+      (function rec(pos,idx,acc){
+        if(idx===rhs.length){ if(pos===j)node.alternatives.push(acc.slice()); return; }
+        const remaining=rhs.length-idx-1, sym=rhs[idx];
+        if(isNT(g,sym)){
+          for(let end=pos+1;end<=j-remaining;end++){
+            if(ear.canDerive(sym,pos,end)){ acc.push(build(sym,pos,end)); rec(end,idx+1,acc); acc.pop(); }
+          }
+        } else if(pos<j&&tokens[pos]===sym){
+          acc.push({terminal:sym,i:pos,j:pos+1}); rec(pos+1,idx+1,acc); acc.pop();
+        }
+      })(i,0,[]);
+    });
+    return node;
+  }
+  const root=(ear.recognized&&n>0)?build(g.start,0,n):null;
+  return {root:root, nodes:Array.from(memo.values())};
+}
+function countParses(node){
+  const memo=new Map();
+  function count(nd,visiting){
+    if(memo.has(nd))return memo.get(nd);
+    if(visiting.has(nd))return Infinity; // unit cycle => infinitely many trees
+    visiting.add(nd);
+    let total=0;
+    nd.alternatives.forEach(function(alt){
+      let prod=1;
+      alt.forEach(function(ch){ if(!ch.terminal)prod*=count(ch,visiting); });
+      total+=prod;
+    });
+    visiting.delete(nd);
+    if(isFinite(total))memo.set(nd,total);
+    return total;
+  }
+  return node?count(node,new Set()):0;
+}
+function enumerateTrees(node,limit){
+  limit=limit||12; const out=[];
+  function expand(nd,ancestors){
+    if(out.length>=limit)return [null];
+    if(ancestors.has(nd))return []; // break unit cycles: keep only minimal trees
+    ancestors.add(nd);
+    let results=[];
+    for(const alt of nd.alternatives){
+      let combos=[[]];
+      for(const ch of alt){
+        if(ch.terminal){ combos=combos.map(c=>c.concat([{terminal:ch.terminal}])); }
+        else {
+          const sub=expand(ch,ancestors);
+          const next=[];
+          for(const c of combos) for(const s of sub){ next.push(c.concat([s])); if(next.length>=limit)break; }
+          combos=next;
+        }
+        if(!combos.length)break;
+      }
+      results=results.concat(combos.map(children=>({label:nd.label,children:children})));
+      if(results.length>=limit)break;
+    }
+    ancestors.delete(nd);
+    return results.slice(0,limit);
+  }
+  if(node)expand(node,new Set()).forEach(t=>{ if(t&&out.length<limit)out.push(t); });
+  return out;
+}
+function treeToBracket(tree){
+  if(tree.terminal)return tree.terminal;
+  return '('+tree.label+' '+tree.children.map(treeToBracket).join(' ')+')';
+}
+function treeLines(tree,prefix,isLast,lines){
+  lines=lines||[]; prefix=prefix||'';
+  const name=tree.terminal?('"'+tree.terminal+'"'):tree.label;
+  lines.push(prefix+(prefix?(isLast?'└─ ':'├─ '):'')+name);
+  if(tree.children)tree.children.forEach(function(ch,i){
+    treeLines(ch,prefix+(prefix?(isLast?'   ':'│  '):''),i===tree.children.length-1,lines);
+  });
+  return lines;
+}
+function yieldOf(tree){
+  if(tree.terminal)return [tree.terminal];
+  return tree.children.flatMap(yieldOf);
+}
+
+/* ---------- CNF conversion + CYK ---------- */
+function toCNF(g){
+  let counter=0;
+  const fresh=function(base){ let name; do{ name=base+(++counter); }while(g.nonterminals.has(name)); return name; };
+  const newStart=fresh('S0_');
+  let prods=[{lhs:newStart,rhs:[g.start]}].concat(g.productions.map(p=>({lhs:p.lhs,rhs:p.rhs.slice()})));
+  const nts=new Set(g.nonterminals); nts.add(newStart);
+  // terminal separation in rules of length >= 2
+  const termProxy={};
+  prods=prods.map(function(p){
+    if(p.rhs.length<2)return p;
+    return {lhs:p.lhs,rhs:p.rhs.map(function(s){
+      if(nts.has(s))return s;
+      if(!termProxy[s]){ termProxy[s]=fresh('T_'); nts.add(termProxy[s]); }
+      return termProxy[s];
+    })};
+  });
+  Object.keys(termProxy).forEach(t=>prods.push({lhs:termProxy[t],rhs:[t]}));
+  // binarize
+  const bin=[];
+  prods.forEach(function(p){
+    let lhs=p.lhs, rhs=p.rhs;
+    while(rhs.length>2){
+      const mid=fresh('X_'); nts.add(mid);
+      bin.push({lhs:lhs,rhs:[rhs[0],mid]});
+      lhs=mid; rhs=rhs.slice(1);
+    }
+    bin.push({lhs:lhs,rhs:rhs});
+  });
+  prods=bin;
+  // unit elimination via closure
+  const unitEdges={};
+  prods.forEach(p=>{ if(p.rhs.length===1&&nts.has(p.rhs[0]))(unitEdges[p.lhs]=unitEdges[p.lhs]||[]).push(p.rhs[0]); });
+  function closure(a){
+    const seen=new Set([a]), stack=[a];
+    while(stack.length){ const x=stack.pop();
+      (unitEdges[x]||[]).forEach(y=>{ if(!seen.has(y)){ seen.add(y); stack.push(y); } }); }
+    return seen;
+  }
+  const nonUnit=prods.filter(p=>!(p.rhs.length===1&&nts.has(p.rhs[0])));
+  const out=[], seenKey=new Set();
+  nts.forEach(function(a){
+    closure(a).forEach(function(b){
+      nonUnit.filter(p=>p.lhs===b).forEach(function(p){
+        const key=a+'->'+p.rhs.join(' ');
+        if(!seenKey.has(key)){ seenKey.add(key); out.push({lhs:a,rhs:p.rhs.slice()}); }
+      });
+    });
+  });
+  return {productions:out, start:newStart, nonterminals:nts};
+}
+function isCNF(cnf){
+  return cnf.productions.every(function(p){
+    return (p.rhs.length===1&&!cnf.nonterminals.has(p.rhs[0]))||
+           (p.rhs.length===2&&cnf.nonterminals.has(p.rhs[0])&&cnf.nonterminals.has(p.rhs[1]));
+  });
+}
+function cyk(cnf,tokens){
+  const n=tokens.length;
+  const table=[]; // table[len][i] = Set
+  for(let len=0;len<=n;len++){ table.push([]); for(let i=0;i<n;i++)table[len].push(new Set()); }
+  if(n===0)return {recognized:false,table:table};
+  for(let i=0;i<n;i++)
+    cnf.productions.forEach(p=>{ if(p.rhs.length===1&&p.rhs[0]===tokens[i])table[1][i].add(p.lhs); });
+  for(let len=2;len<=n;len++)
+    for(let i=0;i+len<=n;i++)
+      for(let split=1;split<len;split++){
+        const left=table[split][i], right=table[len-split][i+split];
+        if(!left.size||!right.size)continue;
+        cnf.productions.forEach(function(p){
+          if(p.rhs.length===2&&left.has(p.rhs[0])&&right.has(p.rhs[1]))table[len][i].add(p.lhs);
+        });
+      }
+  return {recognized:table[n][0].has(cnf.start), table:table};
+}
+function parse(g,tokens,limit){
+  const ear=earley(g,tokens);
+  const forest=buildForest(g,tokens,ear);
+  const count=forest.root?countParses(forest.root):0;
+  const trees=forest.root?enumerateTrees(forest.root,limit||12):[];
+  const cnf=toCNF(g), cykRes=cyk(cnf,tokens);
+  return {recognized:ear.recognized, earley:ear, forest:forest, count:count,
+    trees:trees, cnf:cnf, cyk:cykRes};
+}
+
+/* ---------- presets & UI ---------- */
+const PRESETS={
+  pp:{grammar:['S -> NP VP','NP -> Det N','NP -> NP PP','VP -> V NP','VP -> VP PP','PP -> P NP',
+      'Det -> the | a','N -> man | dog | telescope | park','V -> saw | walked','P -> with | in'].join('\n'),
+    sentence:'the man saw the dog with the telescope',
+    alt:'the man saw the dog with the telescope in the park'},
+  arith:{grammar:['E -> E + E','E -> E * E','E -> num'].join('\n'),
+    sentence:'num + num * num', alt:'num + num + num + num'},
+  zh:{grammar:['S -> NP VP','NP -> Pron','NP -> Det CL N','NP -> N','VP -> V NP','VP -> Adv V NP',
+      'Pron -> 我 | 他','Det -> 一 | 那','CL -> 隻 | 本','N -> 狗 | 書 | 學生','V -> 看見 | 讀','Adv -> 慢慢'].join('\n'),
+    sentence:'我 看見 一 隻 狗', alt:'他 慢慢 讀 那 本 書'},
+  list:{grammar:['List -> List , Item','List -> Item','Item -> x | y | z'].join('\n'),
+    sentence:'x , y , z', alt:'x , y , z , x , y'}
+};
+const $=id=>document.getElementById(id);
+const state={result:null,grammar:null,tokens:[]};
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
+function loadPreset(key){
+  $('grammar').value=PRESETS[key].grammar;
+  $('sentence').value=PRESETS[key].sentence;
+  runParse();
+}
+function runParse(){
+  const g=parseGrammar($('grammar').value);
+  const tokens=$('sentence').value.trim().split(/\s+/).filter(Boolean);
+  state.grammar=g; state.tokens=tokens;
+  if(g.errors.length||!g.start){
+    $('verdict').innerHTML='<span class="err">文法錯誤：'+esc(g.errors.join('；')||'缺少起始符號')+'</span>';
+    $('trees').innerHTML=''; $('stats').innerHTML=''; state.result=null; return;
+  }
+  const r=parse(g,tokens,12); state.result=r;
+  const totalTreeNodes=r.trees.reduce((a,t)=>a+treeLines(t).length,0);
+  $('stats').innerHTML=
+    [['剖析結果',r.recognized?'✓ 合文法':'✗ 不合文法'],
+     ['句法樹總數',r.count===Infinity?'∞（單位循環）':String(r.count)],
+     ['列舉樹數',String(r.trees.length)],
+     ['森林節點（共享）',String(r.forest.nodes.length)],
+     ['列舉樹節點總和',String(totalTreeNodes)],
+     ['Earley 項目總數',String(r.earley.charts.reduce((a,c)=>a+c.length,0))],
+     ['CYK 結果',r.cyk.recognized?'✓':'✗'],
+     ['兩法一致',r.cyk.recognized===r.recognized?'✓':'✗ 不一致！']]
+    .map(s=>'<div class="stat"><b>'+esc(s[1])+'</b><span>'+esc(s[0])+'</span></div>').join('');
+  $('verdict').textContent=!r.recognized
+    ? 'Earley 與 CYK 都判定此句不合文法（森林為空）。檢查詞彙是否在文法終端符號中、詞序是否正確。'
+    : r.count>1
+      ? '歧義！共有 '+r.count+' 棵句法樹——同一句話有 '+r.count+' 種結構解讀（例如介詞片語附著在名詞或動詞上）。森林只用 '+r.forest.nodes.length+' 個共享節點就表示了全部。'
+      : '無歧義：唯一句法樹。';
+  $('trees').innerHTML=r.trees.length?r.trees.map(function(t,i){
+    return '<div class="tree"><div class="bracket">樹 '+(i+1)+'：'+esc(treeToBracket(t))+'</div><pre>'+esc(treeLines(t).join('\n'))+'</pre></div>';
+  }).join(''):'<p class="note">（無句法樹）</p>';
+  $('forestBody').innerHTML=r.forest.nodes.slice().sort((a,b)=>a.i-b.i||a.j-b.j).map(function(nd){
+    return '<tr><td>'+esc(nd.label)+'</td><td>['+nd.i+', '+nd.j+')<br><span class="note">'+esc(tokens.slice(nd.i,nd.j).join(' '))+'</span></td><td>'+
+      nd.alternatives.map(alt=>alt.map(ch=>ch.terminal?('"'+esc(ch.terminal)+'"'):esc(ch.label)+'['+ch.i+','+ch.j+')').join(' ')).join('<br>或 ')+
+      '</td><td>'+(countParses(nd)===Infinity?'∞':countParses(nd))+'</td></tr>';
+  }).join('')||'<tr><td colspan="4">（空）</td></tr>';
+  $('chartBody').innerHTML=r.earley.charts.map(function(chart,j){
+    const done=r.earley.completedAt(j);
+    const uniq=Array.from(new Set(done.map(d=>d.label+'['+d.origin+'→'+j+']')));
+    return '<tr><td>'+j+(j<tokens.length?'<br><span class="note">下一個詞：'+esc(tokens[j])+'</span>':'<br><span class="note">句尾</span>')+
+      '</td><td>'+chart.length+'</td><td style="text-align:left">'+esc(uniq.join('、')||'—')+'</td></tr>';
+  }).join('');
+  const byLhs={};
+  r.cnf.productions.forEach(p=>{ (byLhs[p.lhs]=byLhs[p.lhs]||[]).push(p.rhs.join(' ')); });
+  $('cnfOut').textContent=Object.keys(byLhs).sort().map(lhs=>lhs+' -> '+byLhs[lhs].join(' | ')).join('\n');
+  const n=tokens.length;
+  if(n){
+    let html='<table><tr><th>跨距\\起點</th>'+tokens.map((t,i)=>'<th>'+i+'<br>'+esc(t)+'</th>').join('')+'</tr>';
+    for(let len=n;len>=1;len--){
+      html+='<tr><th>'+len+'</th>';
+      for(let i=0;i<n;i++){
+        const cell=i+len<=n?Array.from(r.cyk.table[len][i]).join(', '):'';
+        html+='<td>'+esc(cell||'·')+'</td>';
+      }
+      html+='</tr>';
+    }
+    $('cykOut').innerHTML=html+'</table>';
+  } else $('cykOut').innerHTML='';
+  $('cykNote').textContent='CNF 產生式 '+r.cnf.productions.length+' 條，起始符號 '+r.cnf.start+
+    '；CYK 判定 '+(r.cyk.recognized?'合文法':'不合文法')+'，與 Earley '+(r.cyk.recognized===r.recognized?'一致 ✓':'不一致 ✗')+'。';
+}
+function init(){
+  $('preset').addEventListener('change',e=>loadPreset(e.target.value));
+  $('parseBtn').addEventListener('click',runParse);
+  $('ambBtn').addEventListener('click',()=>{ $('sentence').value=PRESETS[$('preset').value].alt; runParse(); });
+  loadPreset('pp');
+}
+window.__app={parseGrammar:parseGrammar,earley:earley,buildForest:buildForest,
+  countParses:countParses,enumerateTrees:enumerateTrees,treeToBracket:treeToBracket,
+  treeLines:treeLines,yieldOf:yieldOf,toCNF:toCNF,isCNF:isCNF,cyk:cyk,parse:parse,
+  PRESETS:PRESETS,state:state};
+init(); // script sits at end of body: DOM is ready
+</script>
+</body>
+</html>
